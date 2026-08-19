@@ -1,6 +1,8 @@
 # Crawl, Walk, Run with Genie Code for ML
 
-Companion code for the blog post [Crawl, Walk and Run with Genie Code for ML](#). Demonstrates using Databricks Genie Code to build a complete ML system — from raw data to monitored production endpoint — in five prompts.
+Companion code for the blog post [Crawl, Walk and Run with Genie Code for ML](#). Demonstrates using Databricks Genie Code to build a complete ML system from raw data to monitored production endpoint with a few example prompts. These prompts are meant to show the breadth of activity achievable with Genie Code. To achieve optimal results, scope out the problem with your coding agent!
+
+![Genie Code for ML](images/genie_code_capabilities.png)
 
 ## What's here
 
@@ -62,4 +64,4 @@ The `prompts/` folder contains the exact prompts used at each stage. The point o
 
 ## License
 
-This code is provided as-is for educational purposes. The Lending Club dataset is publicly available.
+This code is provided as-is for educational purposes. The Lending Club dataset is publicly available and present by default in Databricks workspaces under the `samples` catalog.
