@@ -3,16 +3,16 @@
 # [tool.databricks.environment]
 # environment_version = "5"
 # ///
-# DBTITLE 1,Feature Engineering with Feature Store
+# DBTITLE 1,Feature Engineering with Feature Views
 # MAGIC %md
-# MAGIC # Walk: Feature Engineering
+# MAGIC # Walk: Feature Engineering with Feature Views
 # MAGIC
-# MAGIC This notebook creates a **Feature Store table** from our Lending Club data. The Feature Store ensures that the exact same transformations applied during training are automatically applied at inference time. No more train/serve skew.
+# MAGIC This notebook creates **Feature Views** from our Lending Club data using the `ColumnSelection` pattern. Instead of writing a monolithic feature table, we register each feature column as a governed Unity Catalog object. This gives us lineage, discoverability, and a clean contract between feature producers and model consumers.
 # MAGIC
 # MAGIC We'll:
 # MAGIC 1. Load the raw data and apply the same cleaning logic from crawl
-# MAGIC 2. Write the cleaned features to a Feature Store table
-# MAGIC 3. The training notebook will read from this table directly
+# MAGIC 2. Write the cleaned features to a Delta source table
+# MAGIC 3. Register each column as a `ColumnSelection` Feature View in UC
 
 # COMMAND ----------
 
@@ -30,7 +30,8 @@ dbutils.widgets.text("catalog", "main", "Catalog")
 # DBTITLE 1,Configuration
 CATALOG = dbutils.widgets.get("catalog")
 SCHEMA = "lending_club_walk"
-FEATURE_TABLE = f"{CATALOG}.{SCHEMA}.loan_features"
+SOURCE_TABLE_NAME = "loan_features_source"
+SOURCE_TABLE = f"{CATALOG}.{SCHEMA}.{SOURCE_TABLE_NAME}"
 VOLUME_PATH = "/Volumes/samples/databricks/datasets/lending-club-loan-stats/LoanStats_2018Q2.csv"
 
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOG}.{SCHEMA}")
@@ -111,7 +112,7 @@ def compute_loan_features(raw_df: DataFrame) -> DataFrame:
 
 # COMMAND ----------
 
-# DBTITLE 1,Apply feature computation
+# DBTITLE 1,Apply feature computation and save source table
 raw_df = (
     spark.read
     .option("header", "true")
@@ -120,37 +121,81 @@ raw_df = (
 )
 
 features_df = compute_loan_features(raw_df)
-print(f"Feature table: {features_df.count():,} rows x {len(features_df.columns)} columns")
+
+# Add a synthetic timestamp so the Feature Views machinery is happy.
+features_df = features_df.withColumn("created_at", F.current_timestamp())
+
+# Write to Delta (this becomes the source for our Feature Views)
+try:
+    features_df.write.saveAsTable(SOURCE_TABLE)
+    print(f"Created source table: {SOURCE_TABLE}")
+except Exception:
+    # Table already exists from a prior run, overwrite it
+    features_df.write.mode("overwrite").saveAsTable(SOURCE_TABLE)
+    print(f"Overwrote existing source table: {SOURCE_TABLE}")
+
+print(f"Source table: {SOURCE_TABLE}")
+print(f"  {features_df.count():,} rows x {len(features_df.columns)} columns")
 features_df.display()
 
 # COMMAND ----------
 
-# DBTITLE 1,Write to Feature Store
+# DBTITLE 1,Register as Feature Views
 # MAGIC %md
-# MAGIC ## Write to Feature Store
+# MAGIC ## Register as Feature Views
 # MAGIC
-# MAGIC The Feature Store table is a Delta table with metadata that tracks:
-# MAGIC - Which columns are features vs. keys vs. labels
-# MAGIC - The computation logic that produced them
-# MAGIC - A primary key for point lookups at serving time
+# MAGIC Each feature column is registered as a `ColumnSelection` Feature View in Unity Catalog. This gives us:
+# MAGIC - **Governance**: every feature is a first-class UC object with lineage and permissions
+# MAGIC - **Discoverability**: features are browsable and searchable in the catalog
+# MAGIC - **Composability**: training notebooks cherry-pick exactly the features they need via `create_training_set`
 
 # COMMAND ----------
 
-# DBTITLE 1,Create Feature Store table
+# DBTITLE 1,Register ColumnSelection Feature Views
 from databricks.feature_engineering import FeatureEngineeringClient
+from databricks.feature_engineering.entities import (
+    ColumnSelection,
+    DeltaTableSource,
+    Feature,
+)
 
 fe = FeatureEngineeringClient()
 
-# Drop the table if it exists (for idempotent reruns)
-spark.sql(f"DROP TABLE IF EXISTS {FEATURE_TABLE}")
-
-fe.create_table(
-    name=FEATURE_TABLE,
-    primary_keys=["loan_id"],
-    df=features_df,
-    description="Lending Club loan features for default prediction. Cleaned and labeled from raw data.",
+src = DeltaTableSource(
+    catalog_name=CATALOG,
+    schema_name=SCHEMA,
+    table_name=SOURCE_TABLE_NAME,
 )
 
-print(f"✓ Feature table written: {FEATURE_TABLE}")
-print(f"  Primary key: loan_id")
-print(f"  Rows: {features_df.count():,}")
+# Every column except the entity key, label, and timestamp becomes a ColumnSelection feature
+exclude_cols = {"loan_id", "is_default", "created_at"}
+feature_cols = sorted(c for c in features_df.columns if c not in exclude_cols)
+
+# Clean up previously registered features for idempotent reruns
+for col_name in feature_cols:
+    full_name = f"{CATALOG}.{SCHEMA}.{col_name}"
+    try:
+        for mf in fe.list_materialized_features(feature_name=full_name):
+            fe.delete_materialized_feature(materialized_feature=mf)
+        fe.delete_feature(full_name=full_name)
+    except Exception:
+        pass
+
+# Register each column as a ColumnSelection Feature View
+registered: list[Feature] = []
+for col_name in feature_cols:
+    feat = fe.create_feature(
+        source=src,
+        function=ColumnSelection(col_name),
+        entity=["loan_id"],
+        timeseries_column="created_at",
+        catalog_name=CATALOG,
+        schema_name=SCHEMA,
+        name=col_name,
+    )
+    registered.append(feat)
+
+print(f"✅ Registered {len(registered)} ColumnSelection features in {CATALOG}.{SCHEMA}")
+print(f"  Entity key: loan_id")
+print(f"  Source table: {SOURCE_TABLE}")
+print(f"  Sample features: {feature_cols[:5]}")

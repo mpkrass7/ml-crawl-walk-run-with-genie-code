@@ -43,7 +43,7 @@ from sklearn.metrics import roc_auc_score, f1_score, precision_score, recall_sco
 
 CATALOG = dbutils.widgets.get("catalog")
 SCHEMA = "lending_club_walk"
-FEATURE_TABLE = f"{CATALOG}.{SCHEMA}.loan_features"
+SOURCE_TABLE = f"{CATALOG}.{SCHEMA}.loan_features_source"
 EXPERIMENT_NAME = f"/Users/{spark.sql('SELECT current_user()').first()[0]}/lending_club_walk"
 
 mlflow.set_experiment(EXPERIMENT_NAME)
@@ -61,11 +61,11 @@ print(f"MLflow experiment: {EXPERIMENT_NAME}")
 
 # DBTITLE 1,Load and prepare data
 # Load features from the Feature Store table
-pdf = spark.table(FEATURE_TABLE).toPandas()
+pdf = spark.table(SOURCE_TABLE).toPandas()
 
 # Separate target and features
 y = pdf["is_default"]
-X = pdf.drop(columns=["is_default", "loan_id"])  # drop label + primary key
+X = pdf.drop(columns=["is_default", "loan_id", "created_at"])  # drop label + primary key
 
 # Identify column types for the preprocessor
 cat_cols = X.select_dtypes(include="object").columns.tolist()

@@ -133,8 +133,8 @@ import pandas as pd
 import numpy as np
 
 # Quick smoke test: grab one row from the feature table and score it
-sample = spark.table(f"{CATALOG}.{SCHEMA}.loan_features").limit(1).toPandas()
-sample = sample.drop(columns=["is_default", "loan_id"])
+sample = spark.table(f"{CATALOG}.{SCHEMA}.loan_features_source").limit(1).toPandas()
+sample = sample.drop(columns=["is_default", "loan_id", "created_at"])
 
 # Replace NaN with None for JSON serialization
 sample = sample.replace({np.nan: None})

@@ -37,7 +37,7 @@ import matplotlib.pyplot as plt
 
 CATALOG = dbutils.widgets.get("catalog")
 SCHEMA = "lending_club_walk"
-FEATURE_TABLE = f"{CATALOG}.{SCHEMA}.loan_features"
+SOURCE_TABLE = f"{CATALOG}.{SCHEMA}.loan_features_source"
 EXPERIMENT_NAME = f"/Users/{spark.sql('SELECT current_user()').first()[0]}/lending_club_walk"
 
 mlflow.set_experiment(EXPERIMENT_NAME)
@@ -85,8 +85,8 @@ print(f"\n\u2713 Model loaded from: {model_uri}")
 
 # DBTITLE 1,Prepare data and compute SHAP
 # Load feature data
-pdf = spark.table(FEATURE_TABLE).toPandas()
-X = pdf.drop(columns=["is_default", "loan_id"])
+pdf = spark.table(SOURCE_TABLE).toPandas()
+X = pdf.drop(columns=["is_default", "loan_id", "created_at"])
 y = pdf["is_default"]
 
 # Transform features through the preprocessor

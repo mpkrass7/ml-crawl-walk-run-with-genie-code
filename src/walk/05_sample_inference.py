@@ -25,12 +25,12 @@ from databricks.sdk import WorkspaceClient
 
 CATALOG = dbutils.widgets.get("catalog")
 SCHEMA = "lending_club_walk"
-FEATURE_TABLE = f"{CATALOG}.{SCHEMA}.loan_features"
+SOURCE_TABLE = f"{CATALOG}.{SCHEMA}.loan_features_source"
 ENDPOINT_NAME = "lending-club-default-classifier"
 
 w = WorkspaceClient()
 print(f"Endpoint: {ENDPOINT_NAME}")
-print(f"Feature table: {FEATURE_TABLE}")
+print(f"Source table: {SOURCE_TABLE}")
 
 # COMMAND ----------
 
@@ -45,7 +45,7 @@ print(f"Feature table: {FEATURE_TABLE}")
 # DBTITLE 1,Sample 20 loans with actuals
 # Get a random sample including the actual label for comparison
 sample_df = (
-    spark.table(FEATURE_TABLE)
+    spark.table(SOURCE_TABLE)
     .sample(fraction=0.01, seed=42)
     .limit(20)
     .toPandas()
@@ -53,7 +53,7 @@ sample_df = (
 
 # Separate actuals from features
 actuals = sample_df[["loan_id", "is_default"]].copy()
-features = sample_df.drop(columns=["is_default", "loan_id"])
+features = sample_df.drop(columns=["is_default", "loan_id", "created_at"])
 
 print(f"Sample: {len(features)} loans")
 print(f"Actual defaults in sample: {actuals['is_default'].sum()} / {len(actuals)}")
