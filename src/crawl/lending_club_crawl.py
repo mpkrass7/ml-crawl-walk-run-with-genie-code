@@ -228,24 +228,30 @@ print(f"Target distribution:\n{pdf['is_default'].value_counts()}")
 
 # COMMAND ----------
 
-# DBTITLE 1,Train/test split
+# DBTITLE 1,Train/validate/test split
 from sklearn.model_selection import train_test_split
 
 X = pdf.drop(columns=["is_default"])
 y = pdf["is_default"]
 
-# stratify=y preserves class distribution in both splits
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42, stratify=y
+# 60/20/20 stratified split:
+#   train    -> fit models
+#   validate -> pick the best model
+#   test     -> final held-out evaluation (touched once)
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X, y, test_size=0.4, random_state=42, stratify=y
+)
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=0.5, random_state=42, stratify=y_temp
 )
 
-print(f"Train: {X_train.shape[0]} rows | Test: {X_test.shape[0]} rows")
-print(f"Train default rate: {y_train.mean():.1%} | Test default rate: {y_test.mean():.1%}")
+print(f"Train: {X_train.shape[0]} | Validate: {X_val.shape[0]} | Test: {X_test.shape[0]}")
+print(f"Default rates: Train {y_train.mean():.1%} | Val {y_val.mean():.1%} | Test {y_test.mean():.1%}")
 print(f"\nFeatures: {len(num_cols)} numeric + {len(cat_cols)} categorical")
 
 # COMMAND ----------
 
-# DBTITLE 1,Train and log models to MLflow
+# DBTITLE 1,Train models and evaluate on validation set
 import mlflow
 import matplotlib.pyplot as plt
 from sklearn.linear_model import LogisticRegression
@@ -290,29 +296,29 @@ def evaluate_and_log(
     model: Pipeline,
     model_name: str,
     X_train: pd.DataFrame,
-    X_test: pd.DataFrame,
+    X_val: pd.DataFrame,
     y_train: pd.Series,
-    y_test: pd.Series,
+    y_val: pd.Series,
 ) -> dict:
-    """Train a model, evaluate it, and log everything to MLflow."""
+    """Train on train set, evaluate on validation set, and log to MLflow."""
     with mlflow.start_run(run_name=model_name):
         model.fit(X_train, y_train)
-        y_pred = model.predict(X_test)
-        y_proba = model.predict_proba(X_test)[:, 1]
+        y_pred = model.predict(X_val)
+        y_proba = model.predict_proba(X_val)[:, 1]
 
         metrics = {
-            "accuracy": accuracy_score(y_test, y_pred),
-            "precision": precision_score(y_test, y_pred, zero_division=0),
-            "recall": recall_score(y_test, y_pred, zero_division=0),
-            "f1": f1_score(y_test, y_pred, zero_division=0),
-            "roc_auc": roc_auc_score(y_test, y_proba),
+            "accuracy": accuracy_score(y_val, y_pred),
+            "precision": precision_score(y_val, y_pred, zero_division=0),
+            "recall": recall_score(y_val, y_pred, zero_division=0),
+            "f1": f1_score(y_val, y_pred, zero_division=0),
+            "roc_auc": roc_auc_score(y_val, y_proba),
         }
 
         mlflow.log_metrics(metrics)
 
         # Log confusion matrix
         fig_cm, ax_cm = plt.subplots(figsize=(5, 4))
-        ConfusionMatrixDisplay.from_predictions(y_test, y_pred, ax=ax_cm, cmap="Blues")
+        ConfusionMatrixDisplay.from_predictions(y_val, y_pred, ax=ax_cm, cmap="Blues")
         ax_cm.set_title(f"{model_name} \u2014 Confusion Matrix")
         plt.tight_layout()
         mlflow.log_figure(fig_cm, "confusion_matrix.png")
@@ -320,9 +326,9 @@ def evaluate_and_log(
 
         # Log model with descriptive name
         model_slug = model_name.lower().replace(" ", "_")
-        mlflow.sklearn.log_model(model, name=model_slug, input_example=X_test.iloc[:5])
+        mlflow.sklearn.log_model(model, name=model_slug, input_example=X_val.iloc[:5])
 
-        print(f"\n{model_name}")
+        print(f"\n{model_name} (validation)")
         print(f"  AUC: {metrics['roc_auc']:.4f} | F1: {metrics['f1']:.4f} | "
               f"Precision: {metrics['precision']:.4f} | Recall: {metrics['recall']:.4f}")
 
@@ -348,26 +354,46 @@ models = {
 # Train and evaluate
 results = {}
 for name, model in models.items():
-    results[name] = evaluate_and_log(model, name, X_train, X_test, y_train, y_test)
+    results[name] = evaluate_and_log(model, name, X_train, X_val, y_train, y_val)
 
 # COMMAND ----------
 
-# DBTITLE 1,Compare results
-# ROC curves for all models overlaid
+# DBTITLE 1,Compare on validation, then test the winner
+# --- Validation set comparison (picks the winner) ---
 fig, ax = plt.subplots(figsize=(8, 6))
 for name, res in results.items():
     RocCurveDisplay.from_predictions(
-        y_test, res["y_proba"], name=f"{name} (AUC={res['roc_auc']:.3f})", ax=ax
+        y_val, res["y_proba"], name=f"{name} (AUC={res['roc_auc']:.3f})", ax=ax
     )
-ax.set_title("ROC Curves — Model Comparison")
+ax.set_title("ROC Curves on Validation Set")
 ax.plot([0, 1], [0, 1], "k--", alpha=0.3)
 plt.tight_layout()
 plt.show()
 
-# Summary table
 metrics_only = {k: {m: v for m, v in res.items() if m != "y_proba"} for k, res in results.items()}
-results_df = pd.DataFrame(metrics_only).T.sort_values("roc_auc", ascending=False)
-results_df.style.format("{:.4f}").highlight_max(axis=0, color="lightgreen")
+val_df = pd.DataFrame(metrics_only).T.sort_values("roc_auc", ascending=False)
+print("Validation results (used for model selection):")
+display(val_df.style.format("{:.4f}").highlight_max(axis=0, color="lightgreen"))
+
+# --- Held-out test evaluation (winner only, touched once) ---
+best_name = val_df.index[0]
+best_model = models[best_name]
+
+y_test_pred = best_model.predict(X_test)
+y_test_proba = best_model.predict_proba(X_test)[:, 1]
+
+test_metrics = {
+    "test_accuracy": accuracy_score(y_test, y_test_pred),
+    "test_precision": precision_score(y_test, y_test_pred, zero_division=0),
+    "test_recall": recall_score(y_test, y_test_pred, zero_division=0),
+    "test_f1": f1_score(y_test, y_test_pred, zero_division=0),
+    "test_roc_auc": roc_auc_score(y_test, y_test_proba),
+}
+
+print(f"\nBest model: {best_name}")
+print("Held-out test results (untouched during model selection):")
+for k, v in test_metrics.items():
+    print(f"  {k}: {v:.4f}")
 
 # COMMAND ----------
 

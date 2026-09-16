@@ -51,28 +51,38 @@ print(f"MLflow experiment: {EXPERIMENT_NAME}")
 
 # COMMAND ----------
 
-# DBTITLE 1,Load features
+# DBTITLE 1,Load features and split
 # MAGIC %md
-# MAGIC ## Load features from Feature Store
+# MAGIC ## Load features and split train/validate/test
 # MAGIC
-# MAGIC The feature table was created by `01_feature_engineering`. We read it directly as a Delta table since we're training (at serving time, the Feature Store client handles lookups automatically).
+# MAGIC The feature source table was created by `01_feature_engineering`. We split 60/20/20: **train** fits each Optuna trial, **validate** scores each trial to pick the best HP config, and **test** is held out until the very end for an unbiased performance estimate.
 
 # COMMAND ----------
 
-# DBTITLE 1,Load and prepare data
-# Load features from the Feature Store table
+# DBTITLE 1,Load data and split train/validate/test
+from sklearn.model_selection import train_test_split
+
 pdf = spark.table(SOURCE_TABLE).toPandas()
-
-# Separate target and features
 y = pdf["is_default"]
-X = pdf.drop(columns=["is_default", "loan_id", "created_at"])  # drop label + primary key
+X = pdf.drop(columns=["is_default", "loan_id", "created_at"])
 
-# Identify column types for the preprocessor
 cat_cols = X.select_dtypes(include="object").columns.tolist()
 num_cols = X.select_dtypes(include="number").columns.tolist()
 
-print(f"Dataset: {X.shape[0]:,} rows | {len(num_cols)} numeric + {len(cat_cols)} categorical features")
-print(f"Default rate: {y.mean():.1%}")
+# 60/20/20 stratified split:
+#   train    -> fit each Optuna trial
+#   validate -> score each trial (picks the best HPs)
+#   test     -> final held-out evaluation (touched once)
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X, y, test_size=0.4, random_state=42, stratify=y
+)
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=0.5, random_state=42, stratify=y_temp
+)
+
+print(f"Train: {X_train.shape[0]:,} | Validate: {X_val.shape[0]:,} | Test: {X_test.shape[0]:,}")
+print(f"Default rates: Train {y_train.mean():.1%} | Val {y_val.mean():.1%} | Test {y_test.mean():.1%}")
+print(f"Features: {len(num_cols)} numeric + {len(cat_cols)} categorical")
 
 # COMMAND ----------
 
@@ -80,7 +90,7 @@ print(f"Default rate: {y.mean():.1%}")
 # MAGIC %md
 # MAGIC ## Run Optuna hyperparameter search
 # MAGIC
-# MAGIC We search over `HistGradientBoostingClassifier` hyperparameters using 5-fold stratified cross-validation. Each trial is logged to MLflow so we get a complete experiment history.
+# MAGIC We search over `HistGradientBoostingClassifier` hyperparameters by training on the train set and scoring on the validation set. Each trial is logged to MLflow so we get a complete experiment history.
 
 # COMMAND ----------
 
@@ -94,11 +104,8 @@ preprocessor = ColumnTransformer([
     ]), cat_cols),
 ])
 
-cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-
-
 def objective(trial: optuna.Trial) -> float:
-    """Optuna objective: maximize ROC AUC via cross-validation."""
+    """Optuna objective: maximize ROC AUC on the validation set."""
     params = {
         "max_iter": trial.suggest_int("max_iter", 100, 500),
         "max_depth": trial.suggest_int("max_depth", 3, 12),
@@ -115,16 +122,16 @@ def objective(trial: optuna.Trial) -> float:
         ("clf", HistGradientBoostingClassifier(**params)),
     ])
 
-    scores = cross_val_score(pipe, X, y, cv=cv, scoring="roc_auc", n_jobs=-1)
-    mean_auc = scores.mean()
+    pipe.fit(X_train, y_train)
+    y_proba = pipe.predict_proba(X_val)[:, 1]
+    val_auc = roc_auc_score(y_val, y_proba)
 
     # Log trial to MLflow
     with mlflow.start_run(run_name=f"trial_{trial.number}", nested=True):
         mlflow.log_params(params)
-        mlflow.log_metric("cv_roc_auc_mean", mean_auc)
-        mlflow.log_metric("cv_roc_auc_std", scores.std())
+        mlflow.log_metric("val_roc_auc", val_auc)
 
-    return mean_auc
+    return val_auc
 
 # COMMAND ----------
 
@@ -135,32 +142,25 @@ with mlflow.start_run(run_name="optuna_sweep"):
     study.optimize(objective, n_trials=50, show_progress_bar=True)
 
     print(f"\nBest trial: #{study.best_trial.number}")
-    print(f"  AUC: {study.best_value:.4f}")
+    print(f"  Val AUC: {study.best_value:.4f}")
     print(f"  Params: {study.best_params}")
 
     # Log best params to parent run
     mlflow.log_params({f"best_{k}": v for k, v in study.best_params.items()})
-    mlflow.log_metric("best_cv_roc_auc", study.best_value)
+    mlflow.log_metric("best_val_roc_auc", study.best_value)
 
 # COMMAND ----------
 
-# DBTITLE 1,Train final model
+# DBTITLE 1,Train final model on train, evaluate on test
 # MAGIC %md
 # MAGIC ## Train final model with best params
 # MAGIC
-# MAGIC Now we retrain on the full dataset with the best hyperparameters and log the final model artifact.
+# MAGIC Now we retrain on the training set with the best hyperparameters and evaluate on the held-out test set for an unbiased performance estimate.
 
 # COMMAND ----------
 
 # DBTITLE 1,Train and log best model
-from sklearn.model_selection import train_test_split
-
-# Hold out a test set for final evaluation
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42, stratify=y
-)
-
-# Build final pipeline with best params
+# Build final pipeline with best params, trained on the training set
 best_params = {**study.best_params, "class_weight": "balanced", "random_state": 42}
 final_pipe = Pipeline([
     ("prep", preprocessor),
@@ -191,7 +191,7 @@ with mlflow.start_run(run_name="best_model") as run:
     mlflow.set_tag("model_status", "best")
     best_run_id = run.info.run_id
 
-print(f"\nFinal model performance:")
+print(f"\nFinal model performance (held-out test set):")
 for k, v in metrics.items():
     print(f"  {k}: {v:.4f}")
 print(f"\nLogged as run: {best_run_id}")
