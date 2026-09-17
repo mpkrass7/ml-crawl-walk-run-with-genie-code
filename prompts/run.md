@@ -14,6 +14,6 @@ Two prompts on run stage to split between DAB and monitoring dashboard
 
 ## Prompt 2: Monitor it
 
-> Last piece: I need to know when this model goes stale. Build a monitoring `dashboard src/run/` that Builds a simple **AI/BI dashboard** that shows model health including prediction distribution over time, drift metrics, and the latest accuracy against a holdout set
+> Last piece: I need to know when this model goes stale. Build a monitoring dashboard in `src/run/` that shows model health including prediction distribution over time, drift metrics, and the latest accuracy against a holdout set.
 >
 > I want to see when the input data shifts enough that I should retrain. It should be incorporated in the DAB.

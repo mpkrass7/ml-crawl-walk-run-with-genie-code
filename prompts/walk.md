@@ -8,11 +8,11 @@ The walk stage uses two prompts between "build" and "ship".
 
 > I built a basic loan default classifier in `src/crawl/` but it needs to be production-quality. I want to split the next stage into three notebooks in `src/walk/`:
 >
-> 1. **Feature engineering** — set up a Feature Store table so my training and inference transformations stay in sync.
+> 1. **Feature engineering** — set up a Feature View so my training and inference transformations stay in sync.
 > 2. **Training** — run a proper hyperparameter search with Optuna over the best model type from crawl, log all trials to MLflow. Use a serverless GPU cluster for this.
 > 3. **Interpretability** — in a separate notebook, load the best model from MLflow and run SHAP to explain its predictions.
 >
-> Use `stablebox_catalog.lending_club_walk` for any feature tables.
+> Use `stablebox_catalog.lending_club_walk` for any feature views.
 
 ---
 

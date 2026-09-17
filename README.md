@@ -10,7 +10,7 @@ Companion code for the blog post [Crawl, Walk and Run with Genie Code for ML](#)
 prompts/          # The exact prompts typed into Genie Code at each stage
 src/
   crawl/          # Single notebook: data → label engineering → 3 trained models
-  walk/           # 5 notebooks: Feature Store, Optuna tuning, SHAP, deployment, inference
+  walk/           # 5 notebooks: Feature Views, Optuna tuning, SHAP, deployment, inference
   run/            # DAB config + monitoring notebook
 ```
 
@@ -40,7 +40,7 @@ Open `src/crawl/lending_club_crawl` and run all cells. Produces three models log
 
 Run the walk notebooks in order:
 
-1. `src/walk/01_feature_engineering` — writes a Feature Store table
+1. `src/walk/01_feature_engineering` — writes a Feature View
 2. `src/walk/02_training` — 50-trial Optuna sweep, logs best model to MLflow
 3. `src/walk/03_interpretability` — SHAP explanations logged as MLflow artifacts
 4. `src/walk/04_deployment` — registers model to UC, creates a serving endpoint
@@ -56,7 +56,7 @@ databricks bundle deploy --target dev
 databricks bundle run lending_club_retrain
 ```
 
-This runs all walk notebooks as a scheduled job (Monday 6 AM) with a monitoring step that sets up Lakehouse Monitoring for drift detection.
+This runs all walk notebooks as a scheduled job (Monday 6 AM) with a monitoring step that sets up Data Quality Monitoring for drift detection.
 
 ## The prompts
 
